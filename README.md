@@ -1,101 +1,98 @@
-# suricata-1st-step
+Full IDS Documentation: Suricata + Wazuh (Step by Step)
+What you will build
 
+Suricata VM (IDS sensor): detects attacks, writes alerts to eve.json
 
-🧱 Architecture
+Wazuh Agent (on Suricata VM): reads eve.json and sends to Wazuh Manager
 
-Suricata → Generates IDS alerts (eve.json)
+Wazuh Server (Manager + Indexer + Dashboard): stores + displays alerts
 
-Wazuh Agent → Reads Suricata logs
-
-Wazuh Manager / Indexer / Dashboard → Displays alerts
-
-1️⃣ Install Suricata (on monitored host)
+Part A — Install and configure Suricata (on Suricata VM)
+1) Install Suricata
 sudo apt update
 sudo apt install suricata -y
 
 
-Verify:
+Check version:
 
 suricata -V
 
-2️⃣ Identify correct network interface (VERY IMPORTANT)
+2) Find your network interface (IMPORTANT)
 
-Suricata failed earlier because eth0 does not exist.
-
-Run:
+Suricata must capture on the correct interface (not always eth0).
 
 ip -br a
 
 
-Example output:
+Example:
 
-lo               UNKNOWN
-ens33            UP
+lo        UNKNOWN
+ens33     UP     192.168.79.135/24
 
 
-👉 Remember your interface name (e.g. ens33)
+✅ Your interface is ens33 (the one with your IP).
 
-3️⃣ Configure Suricata
-
-Edit config:
-
+3) Edit Suricata config
 sudo nano /etc/suricata/suricata.yaml
 
-🔹 A) Set interface
+3.1 Set the interface (fix “eth0 no such device”)
 
-Find:
-
-af-packet:
-  - interface: eth0
-
-
-Change to:
+Find af-packet: and set your interface:
 
 af-packet:
-  - interface: ens33   # <-- use YOUR interface
+  - interface: ens33
 
-🔹 B) Enable EVE JSON logging
 
-Ensure this exists and is enabled:
+(Replace ens33 with YOUR interface name.)
+
+3.2 Enable eve.json output (Suricata JSON logs)
+
+Find outputs: and ensure this exists:
 
 outputs:
   - eve-log:
       enabled: yes
       filetype: regular
-      filename: eve.json
+      filename: /var/log/suricata/eve.json
+      types:
+        - alert
+        - dns
+        - http
+        - tls
+        - flow
 
-🔹 C) Rules path (important)
+3.3 Ensure rule paths exist
 
-Ensure:
+Make sure you have something like:
 
 default-rule-path: /var/lib/suricata/rules
 
 rule-files:
   - suricata.rules
+  - local.rules
 
 
-Save & exit.
+Save and exit:
 
-4️⃣ Download Suricata rules (Emerging Threats)
+Ctrl+O → Enter
 
-⚠️ Do NOT install suricata-update via apt (already included).
+Ctrl+X
 
-Run:
+4) Create an ICMP detection rule (Ping alert rule)
 
-sudo suricata-update --no-test
+Create local rules file:
 
-
-Verify rules:
-
-ls -lah /var/lib/suricata/rules/
+sudo nano /var/lib/suricata/rules/local.rules
 
 
-You should see:
+Paste exactly one line:
 
-suricata.rules
-emerging-*.rules
+alert icmp any any -> any any (msg:"ICMP Ping Detected"; itype:8; sid:1000001; rev:1;)
 
-5️⃣ Test Suricata configuration
+
+Save and exit.
+
+5) Test Suricata config
 sudo suricata -T -c /etc/suricata/suricata.yaml
 
 
@@ -104,46 +101,56 @@ sudo suricata -T -c /etc/suricata/suricata.yaml
 Configuration provided was successfully loaded
 
 
-⚠️ If it hangs → press Ctrl+C (normal on some systems)
+If you see rule errors, your local.rules syntax is wrong.
 
-6️⃣ Start Suricata service
+6) Start Suricata
+
+If it failed earlier, reset first:
+
 sudo systemctl reset-failed suricata
-sudo systemctl enable suricata
+
+
+Restart:
+
 sudo systemctl restart suricata
 sudo systemctl status suricata --no-pager
 
 
-✅ Must show:
+✅ Must show: Active: active (running)
 
-Active: active (running)
-
-7️⃣ Verify Suricata logs are generated
+7) Confirm Suricata is writing logs
 sudo ls -lah /var/log/suricata/
-sudo tail -n 5 /var/log/suricata/eve.json
-
-
-If eve.json exists → Suricata is working.
-
-8️⃣ Generate test traffic
-
-Run from another machine or same host:
-
-sudo nmap -sS -p 1-1000 <TARGET-IP>
-
-
-Then check:
-
 sudo tail -n 20 /var/log/suricata/eve.json
 
 
-You should see alerts like:
+✅ You should see JSON lines.
 
-"event_type":"alert"
-"signature":"ET SCAN Nmap"
+Part B — Generate traffic to trigger IDS alerts
+8) Test ICMP (ping) detection (IMPORTANT)
 
-9️⃣ Configure Wazuh Agent (on Suricata host)
+✅ Best method:
 
-Edit:
+From another VM (Attacker/Test VM):
+ping -c 3 <SURICATA_VM_IP>
+
+
+Example:
+
+ping -c 3 192.168.79.135
+
+9) Confirm Suricata alert is generated
+
+On Suricata VM:
+
+sudo tail -n 50 /var/log/suricata/eve.json | grep -i icmp -n
+
+
+Look for "ICMP Ping Detected".
+
+Part C — Configure Wazuh Agent to send Suricata alerts
+10) Add Suricata log to Wazuh Agent
+
+Edit Wazuh agent config:
 
 sudo nano /var/ossec/etc/ossec.conf
 
@@ -156,67 +163,69 @@ Add inside <ossec_config>:
 </localfile>
 
 
+Save and exit.
+
 Restart agent:
 
 sudo systemctl restart wazuh-agent
 sudo systemctl status wazuh-agent --no-pager
 
-🔟 Verify logs are reaching Wazuh Manager
+Part D — Verify Wazuh server is receiving Suricata events
+11) Check Wazuh Manager archives (on Wazuh Server)
 
-On Wazuh Manager:
+Run on Wazuh Manager:
 
-sudo tail -n 50 /var/ossec/logs/archives/archives.json | grep suricata
-
-1️⃣1️⃣ View alerts in Wazuh Dashboard
-
-Dashboard →
-📍 Security Events → Discover
-
-Search:
-
-suricata
+sudo tail -n 200 /var/ossec/logs/archives/archives.json | grep -i suricata | tail
 
 
-or:
+If you see output → ✅ Wazuh is receiving Suricata logs.
 
+Part E — View ICMP alerts in Wazuh Dashboard
+12) Wazuh Dashboard filters
+
+Go to:
+✅ Threat Hunting → Events (or Discover)
+
+Search one of these:
+
+Option A (signature text)
+ICMP Ping Detected
+
+Option B (protocol)
+data.proto:ICMP
+
+Option C (suricata group)
 rule.groups:suricata
 
 
-You should now see:
+You should now see ICMP alerts.
 
-Nmap scans
+Troubleshooting (Common Issues)
+Suricata service fails
 
-Port scans
+Check:
 
-IDS alerts
+sudo journalctl -u suricata -n 50 --no-pager
 
-❗ Common Problems & Fixes
-❌ Suricata service fails
 
-✔ Interface name wrong → fix Step 2 & 3
+Most common fix:
 
-❌ No eve.json
+interface name wrong (eth0 doesn’t exist)
 
-✔ Suricata not running
-✔ eve-log disabled
+eve.json missing
 
-❌ No rules loaded
+Fix:
 
-✔ Run sudo suricata-update
+ensure filename: /var/log/suricata/eve.json
 
-❌ Logs in dashboard but no Suricata alerts
+restart Suricata
 
-✔ Wazuh Agent not restarted
-✔ Wrong log path
+No alerts even after ping
 
-✅ Final Checklist
+Make sure:
 
- Suricata running
+Suricata is running
 
- Rules installed
+local.rules is included in suricata.yaml
 
- eve.json populated
-
- Wazuh agent reading log
-
- Alerts visible in dashboard
+you are pinging Suricata VM IP from another VM
