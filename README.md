@@ -229,3 +229,227 @@ Suricata is running
 local.rules is included in suricata.yaml
 
 you are pinging Suricata VM IP from another VM
+
+
+📘 Suricata IPS (NFQUEUE) + Wazuh Integration Documentation
+
+Goal:
+Enable Suricata IPS to block ICMP traffic and display blocked events in the Wazuh dashboard.
+
+🧱 Architecture
+
+Suricata VM
+
+Runs Suricata 8.x in IPS (inline) mode
+
+Blocks traffic using NFQUEUE
+
+Writes alerts to eve.json
+
+Wazuh Agent (on Suricata VM)
+
+Reads Suricata eve.json
+
+Sends events to Wazuh Manager
+
+Wazuh Manager
+
+Decodes Suricata events
+
+Applies custom rules
+
+Displays alerts in dashboard
+
+1️⃣ Prerequisites
+
+Linux kernel supports NFQUEUE
+
+Suricata ≥ 8.x installed
+
+Wazuh agent installed on Suricata VM
+
+Wazuh manager reachable
+
+2️⃣ Enable NFQUEUE kernel modules
+sudo modprobe nfnetlink
+sudo modprobe nfnetlink_queue
+sudo modprobe nf_conntrack
+
+
+Verify:
+
+lsmod | grep nfqueue
+
+3️⃣ Configure iptables (send ICMP to NFQUEUE)
+sudo iptables -I INPUT  -p icmp -j NFQUEUE --queue-num 0
+sudo iptables -I OUTPUT -p icmp -j NFQUEUE --queue-num 0
+
+
+Verify:
+
+sudo iptables -S | grep NFQUEUE
+
+4️⃣ Suricata configuration (IMPORTANT)
+❌ Do NOT use:
+
+--nfqueue (not supported in Suricata 8)
+
+AF-PACKET copy-mode: ips (unless you have 2 NICs)
+
+✅ Use NFQUEUE via -q
+5️⃣ Configure systemd for Suricata IPS
+
+Edit override:
+
+sudo systemctl edit suricata
+
+
+Add only this:
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/suricata -c /etc/suricata/suricata.yaml -q 0 --pidfile /run/suricata.pid --user suricata --group suricata
+
+
+Reload and restart:
+
+sudo systemctl daemon-reload
+sudo systemctl reset-failed suricata
+sudo systemctl restart suricata
+
+
+Check:
+
+sudo systemctl status suricata
+ps aux | grep suricata | grep -v grep
+
+
+✅ You must see -q 0
+
+6️⃣ Create ICMP IPS rule (BLOCK)
+
+Edit:
+
+sudo nano /var/lib/suricata/rules/local.rules
+
+
+Add:
+
+drop icmp any any -> any any (msg:"IPS ICMP blocked"; itype:8; sid:1000001; rev:1;)
+
+
+Test config:
+
+sudo suricata -T -c /etc/suricata/suricata.yaml
+
+
+Expected:
+
+Configuration provided was successfully loaded
+
+
+Restart Suricata:
+
+sudo systemctl restart suricata
+
+7️⃣ Verify traffic is blocked
+
+From another VM:
+
+ping <SURICATA_VM_IP>
+
+
+Expected:
+
+❌ Ping fails / times out
+
+8️⃣ Verify Suricata logs the block
+sudo grep -i "IPS ICMP blocked" /var/log/suricata/eve.json
+
+
+You should see:
+
+"event_type":"alert"
+"action":"blocked"
+"signature":"IPS ICMP blocked"
+
+9️⃣ Configure Wazuh agent (Suricata logs)
+
+Edit:
+
+sudo nano /var/ossec/etc/ossec.conf
+
+
+Add:
+
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/log/suricata/eve.json</location>
+</localfile>
+
+
+Restart agent:
+
+sudo systemctl restart wazuh-agent
+
+
+Verify:
+
+sudo grep eve.json /var/ossec/logs/ossec.log
+
+
+Expected:
+
+Analyzing file: '/var/log/suricata/eve.json'
+
+🔟 Wazuh Manager custom rule (IPS alert)
+
+Edit on Wazuh Manager:
+
+sudo nano /var/ossec/etc/rules/local_rules.xml
+
+
+Add:
+
+<group name="suricata,ips,">
+  <rule id="100500" level="10">
+    <if_sid>suricata</if_sid>
+    <field name="data.alert.action">blocked</field>
+    <description>Suricata IPS blocked traffic</description>
+  </rule>
+</group>
+
+
+Restart manager:
+
+sudo systemctl restart wazuh-manager
+
+🔍 11️⃣ Verify alert on Wazuh Manager
+sudo grep -i "Suricata IPS blocked" /var/ossec/logs/alerts/alerts.json
+
+📊 12️⃣ Wazuh Dashboard
+
+In Security Events / Discover, filter:
+
+rule.description:"Suricata IPS blocked traffic"
+
+
+You should see ICMP block events 🎉
+
+⚠️ Common Mistakes (Important)
+
+❌ Using --nfqueue
+❌ AF-PACKET IPS with one interface
+❌ Missing sid in Suricata rule
+❌ Expecting alerts when Suricata is not running
+❌ Checking alerts on agent instead of manager
+
+✅ Final Result
+
+ICMP packets blocked by Suricata IPS
+
+Block events logged in eve.json
+
+Wazuh agent collects them
+
+Wazuh dashboard displays IPS alerts
